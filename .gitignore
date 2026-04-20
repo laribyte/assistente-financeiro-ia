@@ -1,0 +1,11 @@
+# Chaves e Segredos
+.env
+
+# Banco de Dados e Finanças
+*.csv
+financas_larissa.csv
+
+# Pastas de Ambiente Virtual
+.venv/
+__pycache__/
+.uv/
