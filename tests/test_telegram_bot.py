@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -13,6 +14,7 @@ from assistente_financeiro.telegram_bot import (
     MENSAGEM_ACESSO_NAO_AUTORIZADO,
     FinanceBotHandlers,
     carregar_ids_autorizados,
+    configurar_logging_bot,
     criar_aplicacao_telegram,
     interpretar_argumentos_resumo,
 )
@@ -256,3 +258,12 @@ def test_criar_aplicacao_sem_token_lanca_erro(monkeypatch):
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     with pytest.raises(ValueError, match="TELEGRAM_BOT_TOKEN"):
         criar_aplicacao_telegram()
+
+
+def test_configurar_logging_bot_silencia_httpx_e_httpcore():
+    configurar_logging_bot()
+
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
+    assert logging.getLogger("assistente_financeiro.telegram_bot").level == logging.INFO
+    assert logging.getLogger("telegram.ext.Application").level == logging.INFO
