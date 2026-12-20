@@ -3,9 +3,18 @@
 
 # Banco de Dados e Finanças
 *.csv
+*.db
+*.sqlite
+*.sqlite3
 financas_larissa.csv
 
-# Pastas de Ambiente Virtual
+# Relatórios gerados
+relatorio_despesas.png
+
+# Pastas de Ambiente Virtual e Cache
 .venv/
 __pycache__/
 .uv/
+.pytest_cache/
+.coverage
+htmlcov/
