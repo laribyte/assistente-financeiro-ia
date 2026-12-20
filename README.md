@@ -75,6 +75,7 @@ Conteúdo esperado no `.env`:
 ```env
 GEMINI_API_KEY=sua_chave_gemini_aqui
 TELEGRAM_BOT_TOKEN=seu_token_telegram_aqui
+ALLOWED_TELEGRAM_IDS=123456789,987654321
 GEMINI_MODEL=models/gemini-2.5-flash
 DATABASE_PATH=financas.db
 FORCE_IPV4=false
@@ -82,6 +83,7 @@ FORCE_IPV4=false
 
 - **`GEMINI_API_KEY`:** gere no [Google AI Studio](https://aistudio.google.com/apikey).
 - **`TELEGRAM_BOT_TOKEN`:** crie um bot conversando com o `@BotFather` no Telegram (`/newbot`).
+- **`ALLOWED_TELEGRAM_IDS` (opcional, recomendado):** lista de `user_id` inteiros do Telegram separados por vírgula autorizados a interagir com o bot (ex.: `123456789` ou `123456789,987654321`). Quando preenchida, qualquer outro usuário recebe `"Acesso não autorizado."` em todos os comandos e mensagens. Você pode descobrir seu `user_id` enviando `/start` para o `@userinfobot`.
 
 ## ▶️ Como Executar
 
@@ -125,6 +127,7 @@ pytest -v
 
 - Nunca versionar chaves ou tokens reais: o arquivo `.env`, bancos locais (`*.db`, `*.sqlite3`), CSVs e gráficos gerados (`relatorio_despesas.png`) estão listados no `.gitignore`.
 - Todas as operações no banco de dados utilizam consultas parametrizadas (`?`) no SQLite.
+- Controle de acesso no Telegram via `ALLOWED_TELEGRAM_IDS`: restringe todos os comandos (`/start`, `/resumo`, `/grafico`) e mensagens de texto apenas aos `user_id` autorizados.
 
 ---
 
