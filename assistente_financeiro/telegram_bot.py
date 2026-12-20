@@ -268,14 +268,23 @@ def criar_aplicacao_telegram(
     return app
 
 
-def iniciar_bot() -> None:
-    """Carrega variáveis de ambiente e inicia o bot em modo polling."""
-    load_dotenv()
-    aplicar_configuracao_rede_opcional()
+def configurar_logging_bot() -> None:
+    """Configura o logging do bot evitando expor o token nas URLs logadas por httpx/httpcore."""
     logging.basicConfig(
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
         level=logging.INFO,
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    logging.getLogger("assistente_financeiro.telegram_bot").setLevel(logging.INFO)
+    logging.getLogger("telegram.ext.Application").setLevel(logging.INFO)
+
+
+def iniciar_bot() -> None:
+    """Carrega variáveis de ambiente e inicia o bot em modo polling."""
+    load_dotenv()
+    aplicar_configuracao_rede_opcional()
+    configurar_logging_bot()
     app = criar_aplicacao_telegram()
     logger.info("Bot do Telegram iniciado. Aguardando mensagens...")
     app.run_polling()
