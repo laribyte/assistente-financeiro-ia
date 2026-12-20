@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,32 @@ from assistente_financeiro.gemini_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+MENSAGEM_ACESSO_NAO_AUTORIZADO = "Acesso não autorizado."
+
+
+def carregar_ids_autorizados(raw_ids: str | None = None) -> set[int]:
+    """Lê e converte ALLOWED_TELEGRAM_IDS (IDs inteiros separados por vírgula).
+
+    Se a variável estiver ausente ou vazia, retorna um conjunto vazio (sem restrição).
+    """
+    valor = raw_ids if raw_ids is not None else os.getenv("ALLOWED_TELEGRAM_IDS", "")
+    if not valor or not valor.strip():
+        return set()
+
+    ids: set[int] = set()
+    for item in valor.split(","):
+        limpo = item.strip()
+        if not limpo:
+            continue
+        try:
+            ids.add(int(limpo))
+        except ValueError as exc:
+            raise ValueError(
+                f"ID inválido em ALLOWED_TELEGRAM_IDS: {limpo!r}. "
+                "Informe apenas números inteiros separados por vírgula."
+            ) from exc
+    return ids
 
 
 def interpretar_argumentos_resumo(args: list[str] | None) -> tuple[str | None, str]:
@@ -64,13 +91,36 @@ class FinanceBotHandlers:
         db: FinanceDatabase,
         gemini_client: Any | None = None,
         chart_path: str | Path = DEFAULT_CHART_PATH,
+        allowed_user_ids: Iterable[int] | None = None,
     ) -> None:
         self.db = db
         self.gemini_client = gemini_client
         self.chart_path = Path(chart_path)
+        if allowed_user_ids is not None:
+            self.allowed_user_ids: set[int] = {int(uid) for uid in allowed_user_ids}
+        else:
+            self.allowed_user_ids = carregar_ids_autorizados()
+
+    async def _verificar_autorizacao(self, update: Any) -> bool:
+        """Valida se o usuário atual está autorizado quando ALLOWED_TELEGRAM_IDS está preenchida."""
+        if not self.allowed_user_ids:
+            return True
+
+        effective_user = getattr(update, "effective_user", None)
+        user_id = getattr(effective_user, "id", None)
+        if user_id is not None and user_id in self.allowed_user_ids:
+            return True
+
+        logger.warning("Tentativa de acesso não autorizado bloqueada (user_id=%s).", user_id)
+        message = getattr(update, "message", None)
+        if message is not None:
+            await message.reply_text(MENSAGEM_ACESSO_NAO_AUTORIZADO)
+        return False
 
     async def start(self, update: Any, context: Any) -> None:
         """Handler do comando /start com boas-vindas e instruções rápidas."""
+        if not await self._verificar_autorizacao(update):
+            return
         if not update.message:
             return
 
@@ -91,6 +141,8 @@ class FinanceBotHandlers:
 
     async def processar_mensagem(self, update: Any, context: Any) -> None:
         """Extrai JSON via Gemini, salva no SQLite e confirma ao usuário."""
+        if not await self._verificar_autorizacao(update):
+            return
         if not update.message or not update.message.text:
             return
 
@@ -135,6 +187,8 @@ class FinanceBotHandlers:
 
     async def enviar_resumo(self, update: Any, context: Any) -> None:
         """Handler dos comandos /resumo e /grafico (com filtro opcional de contexto)."""
+        if not await self._verificar_autorizacao(update):
+            return
         if not update.message:
             return
 
@@ -183,6 +237,7 @@ def criar_aplicacao_telegram(
     db: FinanceDatabase | None = None,
     gemini_client: Any | None = None,
     chart_path: str | Path = DEFAULT_CHART_PATH,
+    allowed_user_ids: Iterable[int] | None = None,
 ) -> Any:
     """Monta e retorna a aplicação configurada do python-telegram-bot."""
     bot_token = token or os.getenv("TELEGRAM_BOT_TOKEN")
@@ -196,7 +251,12 @@ def criar_aplicacao_telegram(
 
     banco = db if db is not None else FinanceDatabase()
     cliente = gemini_client if gemini_client is not None else criar_cliente_gemini()
-    handlers = FinanceBotHandlers(db=banco, gemini_client=cliente, chart_path=chart_path)
+    handlers = FinanceBotHandlers(
+        db=banco,
+        gemini_client=cliente,
+        chart_path=chart_path,
+        allowed_user_ids=allowed_user_ids,
+    )
 
     app = ApplicationBuilder().token(bot_token.strip()).build()
     app.add_handler(CommandHandler("start", handlers.start))

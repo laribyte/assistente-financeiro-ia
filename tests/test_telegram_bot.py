@@ -10,19 +10,30 @@ import pytest
 
 from assistente_financeiro.database import FinanceDatabase
 from assistente_financeiro.telegram_bot import (
+    MENSAGEM_ACESSO_NAO_AUTORIZADO,
     FinanceBotHandlers,
+    carregar_ids_autorizados,
     criar_aplicacao_telegram,
     interpretar_argumentos_resumo,
 )
 
 
-def _criar_update_mock(texto: str = "") -> SimpleNamespace:
+@pytest.fixture(autouse=True)
+def _limpar_allowed_ids(monkeypatch):
+    monkeypatch.delenv("ALLOWED_TELEGRAM_IDS", raising=False)
+
+
+def _criar_update_mock(
+    texto: str = "",
+    user_id: int | None = 123456,
+) -> SimpleNamespace:
     mensagem = SimpleNamespace(
         text=texto,
         reply_text=AsyncMock(),
         reply_photo=AsyncMock(),
     )
-    return SimpleNamespace(message=mensagem)
+    effective_user = SimpleNamespace(id=user_id) if user_id is not None else None
+    return SimpleNamespace(message=mensagem, effective_user=effective_user)
 
 
 def _criar_context_mock(args: list[str] | None = None) -> SimpleNamespace:
@@ -48,6 +59,24 @@ def _criar_gemini_mock(texto_resposta: str) -> MagicMock:
 )
 def test_interpretar_argumentos_resumo(args, esperado):
     assert interpretar_argumentos_resumo(args) == esperado
+
+
+@pytest.mark.parametrize(
+    "raw_value,esperado",
+    [
+        ("", set()),
+        ("   ", set()),
+        ("123456", {123456}),
+        ("111, 222,333,", {111, 222, 333}),
+    ],
+)
+def test_carregar_ids_autorizados_validos(raw_value, esperado):
+    assert carregar_ids_autorizados(raw_value) == esperado
+
+
+def test_carregar_ids_autorizados_invalido_lanca_erro():
+    with pytest.raises(ValueError, match="ALLOWED_TELEGRAM_IDS"):
+        carregar_ids_autorizados("123, nao_numero")
 
 
 def test_comando_start(tmp_path):
@@ -151,6 +180,76 @@ def test_comando_resumo_sem_transacoes_e_sem_despesas(tmp_path):
     update_sem_saida.message.reply_text.assert_awaited_once()
     update_sem_saida.message.reply_photo.assert_not_awaited()
     assert "Ainda não há despesas" in update_sem_saida.message.reply_text.call_args.args[0]
+
+
+def test_usuario_autorizado_via_env_acessa_todos_os_handlers(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALLOWED_TELEGRAM_IDS", "111, 222")
+    db = FinanceDatabase(db_path=tmp_path / "bot_auth.db")
+    gemini = _criar_gemini_mock(
+        '{"tipo": "Saída", "valor": 50.0, "categoria": "Alimentação", '
+        '"contexto": "Pessoal", "descricao": "Mercado"}'
+    )
+    chart_file = tmp_path / "relatorio_auth.png"
+    handlers = FinanceBotHandlers(db=db, gemini_client=gemini, chart_path=chart_file)
+
+    # /start autorizado
+    update_start = _criar_update_mock("/start", user_id=111)
+    asyncio.run(handlers.start(update_start, _criar_context_mock()))
+    update_start.message.reply_text.assert_awaited_once()
+    assert "/resumo" in update_start.message.reply_text.call_args.args[0]
+
+    # Mensagem de texto autorizada (outro ID permitido)
+    update_msg = _criar_update_mock("Gastei 50 no mercado", user_id=222)
+    asyncio.run(handlers.processar_mensagem(update_msg, _criar_context_mock()))
+    assert len(db.listar_transacoes()) == 1
+    assert "Transação registrada" in update_msg.message.reply_text.call_args.args[0]
+
+    # /resumo e /grafico autorizados
+    update_resumo = _criar_update_mock("/resumo", user_id=111)
+    asyncio.run(handlers.enviar_resumo(update_resumo, _criar_context_mock()))
+    update_resumo.message.reply_photo.assert_awaited_once()
+    assert chart_file.exists()
+
+
+def test_usuario_bloqueado_recebe_acesso_nao_autorizado_em_todos_os_handlers(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("ALLOWED_TELEGRAM_IDS", "111,222")
+    db = FinanceDatabase(db_path=tmp_path / "bot_blocked.db")
+    db.salvar_transacao("Alimentação", "Saída", 40.0, "Lanche", contexto="Pessoal")
+    gemini = _criar_gemini_mock(
+        '{"tipo": "Saída", "valor": 99.0, "categoria": "Outros", '
+        '"contexto": "Pessoal", "descricao": "Não deveria salvar"}'
+    )
+    chart_file = tmp_path / "relatorio_blocked.png"
+    handlers = FinanceBotHandlers(db=db, gemini_client=gemini, chart_path=chart_file)
+
+    # /start bloqueado
+    update_start = _criar_update_mock("/start", user_id=999)
+    asyncio.run(handlers.start(update_start, _criar_context_mock()))
+    update_start.message.reply_text.assert_awaited_once_with(MENSAGEM_ACESSO_NAO_AUTORIZADO)
+
+    # Mensagem de texto bloqueada (não chama Gemini nem salva no banco)
+    update_msg = _criar_update_mock("Gastei 99 em algo", user_id=999)
+    asyncio.run(handlers.processar_mensagem(update_msg, _criar_context_mock()))
+    update_msg.message.reply_text.assert_awaited_once_with(MENSAGEM_ACESSO_NAO_AUTORIZADO)
+    gemini.models.generate_content.assert_not_called()
+    assert len(db.listar_transacoes()) == 1  # Apenas o lançamento inicial
+
+    # /resumo bloqueado (não gera gráfico nem envia foto)
+    update_resumo = _criar_update_mock("/resumo", user_id=999)
+    asyncio.run(handlers.enviar_resumo(update_resumo, _criar_context_mock()))
+    update_resumo.message.reply_text.assert_awaited_once_with(MENSAGEM_ACESSO_NAO_AUTORIZADO)
+    update_resumo.message.reply_photo.assert_not_awaited()
+    assert not chart_file.exists()
+
+    # /grafico bloqueado também quando effective_user está ausente
+    update_sem_user = _criar_update_mock("/grafico", user_id=None)
+    asyncio.run(handlers.enviar_resumo(update_sem_user, _criar_context_mock()))
+    update_sem_user.message.reply_text.assert_awaited_once_with(
+        MENSAGEM_ACESSO_NAO_AUTORIZADO
+    )
+    update_sem_user.message.reply_photo.assert_not_awaited()
 
 
 def test_criar_aplicacao_sem_token_lanca_erro(monkeypatch):
